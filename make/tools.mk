@@ -21,7 +21,24 @@ else
 # MacOS and Linux
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
-ARM_SDK_PREFIX:=tools/macos/xpack-arm-none-eabi-gcc-10.3.1-2.3/bin/arm-none-eabi-
+UNAME_M := $(shell uname -m)
+# Apple Silicon build of xPack. The 10.3.1 archive is x86_64 only.
+MACOS_XPACK_ARM64_VERSION := 14.2.1-1.1
+MACOS_XPACK_ARM64_DIR := tools/macos/xpack-arm-none-eabi-gcc-$(MACOS_XPACK_ARM64_VERSION)
+ifeq ($(UNAME_M),arm64)
+ifneq ($(wildcard $(MACOS_XPACK_ARM64_DIR)/bin/arm-none-eabi-gcc),)
+ARM_SDK_PREFIX := $(MACOS_XPACK_ARM64_DIR)/bin/arm-none-eabi-
+else
+NATIVE_ARM_GCC := $(shell command -v arm-none-eabi-gcc 2>/dev/null)
+ifneq ($(NATIVE_ARM_GCC),)
+ARM_SDK_PREFIX := $(dir $(NATIVE_ARM_GCC))arm-none-eabi-
+else
+ARM_SDK_PREFIX := $(MACOS_XPACK_ARM64_DIR)/bin/arm-none-eabi-
+endif
+endif
+else
+ARM_SDK_PREFIX := tools/macos/xpack-arm-none-eabi-gcc-10.3.1-2.3/bin/arm-none-eabi-
+endif
 CP:=cp
 DSEP:=/
 NUL:=/dev/null

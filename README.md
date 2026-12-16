@@ -22,7 +22,8 @@ Download and install Keil community edition. Open the Keil project for the mcu y
 Select the build target from the drop down box and build project 
 
 ```bash
-make arm_sdk_install                                                                          ─╯
+make arm_sdk_install
+
 make FREELYRC_F421
 make FLYCOLOR_G071
 make AORC_K_A_F421

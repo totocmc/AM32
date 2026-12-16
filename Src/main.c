@@ -1122,6 +1122,10 @@ void zcfoundroutine()
  */
 static void checkDeviceInfo(void)
 {
+#if __GNUC__ >= 11
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
 #define DEVINFO_MAGIC1 0x5925e3da
 #define DEVINFO_MAGIC2 0x4eb863d9
 
@@ -1150,6 +1154,9 @@ static void checkDeviceInfo(void)
 
     // TODO: check pin code and reboot to bootloader if incorrect
 
+#if __GNUC__ >= 11
+#pragma GCC diagnostic pop
+#endif
 }
 
 int main(void)

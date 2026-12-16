@@ -4,6 +4,7 @@
 WINDOWS_TOOLS=https://firmware.ardupilot.org/Tools/AM32-tools/windows-tools.zip
 LINUX_TOOLS=https://firmware.ardupilot.org/Tools/AM32-tools/linux-tools.tar.gz
 MACOS_TOOLS=https://firmware.ardupilot.org/Tools/AM32-tools/macos-tools.tar.gz
+MACOS_ARM64_XPACK_URL=https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v$(MACOS_XPACK_ARM64_VERSION)/xpack-arm-none-eabi-gcc-$(MACOS_XPACK_ARM64_VERSION)-darwin-arm64.tar.gz
 
 ifeq ($(OS),Windows_NT)
 
@@ -23,8 +24,16 @@ ifeq ($(UNAME_S),Darwin)
 
 arm_sdk_install:
 	@echo Installing macos tools
-	@wget $(MACOS_TOOLS)
-	@tar xzf macos-tools.tar.gz
+	@if [ "$$(uname -m)" = "arm64" ]; then \
+		echo downloading xpack-arm-none-eabi-gcc-$(MACOS_XPACK_ARM64_VERSION) for Apple Silicon; \
+		mkdir -p tools/macos; \
+		wget -O tools/macos/xpack-arm-none-eabi-gcc-$(MACOS_XPACK_ARM64_VERSION)-darwin-arm64.tar.gz "$(MACOS_ARM64_XPACK_URL)"; \
+		tar -C tools/macos -xzf tools/macos/xpack-arm-none-eabi-gcc-$(MACOS_XPACK_ARM64_VERSION)-darwin-arm64.tar.gz; \
+		rm -f tools/macos/xpack-arm-none-eabi-gcc-$(MACOS_XPACK_ARM64_VERSION)-darwin-arm64.tar.gz; \
+	else \
+		wget $(MACOS_TOOLS); \
+		tar xzf macos-tools.tar.gz; \
+	fi
 	@echo macos tools install done
 
 else
