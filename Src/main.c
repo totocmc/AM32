@@ -238,10 +238,6 @@ an settings option)
 #include "WS2812.h"
 #endif
 
-#ifdef USE_CRSF_INPUT
-#include "crsf.h"
-#endif
-
 #if DRONECAN_SUPPORT
 #include "DroneCAN/DroneCAN.h"
 #endif
@@ -250,34 +246,19 @@ an settings option)
 
 void zcfoundroutine(void);
 
-// firmware build options !! fixed speed and duty cycle modes are not to be used
-// with sinusoidal startup !!
-
-//#define FIXED_DUTY_MODE  // bypasses signal input and arming, uses a set duty
-// cycle. For pumps, slot cars etc 
-//#define FIXED_DUTY_MODE_POWER 100     //
-// 0-100 percent not used in fixed speed mode
-
-// #define FIXED_SPEED_MODE  // bypasses input signal and runs at a fixed rpm
-// using the speed control loop PID 
-//#define FIXED_SPEED_MODE_RPM  1000  //
-// intended final rpm , ensure pole pair numbers are entered correctly in config
-// tool.
-
-// #define BRUSHED_MODE         // overrides all brushless config settings,
-// enables two channels for brushed control 
-//#define GIMBAL_MODE     // also
-// sinusoidal_startup needs to be on, maps input to sinusoidal angle.
-
 //===========================================================================
 //=============================  Defaults =============================
 //===========================================================================
 
-uint8_t drive_by_rpm = 1;
-#define DEFAULT_MAXIMUM_RPM_SPEED_CONTROL   10000;
-#define DEFAULT_MINIMUM_RPM_SPEED_CONTROL   5000;
-uint32_t MAXIMUM_RPM_SPEED_CONTROL;// = DEFAULT_MAXIMUM_RPM_SPEED_CONTROL;
-uint32_t MINIMUM_RPM_SPEED_CONTROL;// = DEFAULT_MINIMUM_RPM_SPEED_CONTROL;
+#define DEFAULT_MAXIMUM_RPM_SPEED_CONTROL 10000
+#define DEFAULT_MINIMUM_RPM_SPEED_CONTROL 5000
+// Spool-up from stop to full RPM. After the ramp catches the stick, PWM changes are applied directly.
+#define SOFT_START_MS 3000
+uint32_t MAXIMUM_RPM_SPEED_CONTROL;
+uint32_t MINIMUM_RPM_SPEED_CONTROL;
+uint32_t stick_rpm;
+uint32_t commanded_rpm;
+char soft_start_active = 1;
 
 // assign speed control PID values values are x10000
 fastPID speedPid = { // commutation speed loop time
@@ -296,35 +277,19 @@ fastPID currentPid = { // 1khz loop time
     .output_limit = 100000
 };
 
-fastPID stallPid = { // 1khz loop time
-    .Kp = 1,
-    .Ki = 0,
-    .Kd = 50,
-    .integral_limit = 10000,
-    .output_limit = 50000
-};
-
 EEprom_t eepromBuffer;
 char send_esc_info_flag;
 uint32_t eeprom_address = EEPROM_START_ADD; 
-uint16_t prop_brake_duty_cycle = 0;
 uint16_t ledcounter = 0;
 uint32_t process_time = 0;
 uint32_t start_process = 0;
 uint16_t one_khz_loop_counter = 0;
-uint16_t target_e_com_time_high;
-uint16_t target_e_com_time_low;
 uint8_t compute_dshot_flag = 0;
-uint8_t crsf_input_channel = 1;
-uint8_t crsf_output_PWM_channel = 2;
 char eeprom_layout_version = EEPROM_VERSION;
 uint8_t telemetry_interval_ms = 30;
 char temp_advance = 1;
 uint16_t motor_kv = 2000;
 uint8_t dead_time_override = DEAD_TIME;
-uint16_t stall_protect_target_interval = TARGET_STALL_PROTECTION_INTERVAL;
-uint16_t enter_sine_angle = 180;
-char do_once_sinemode = 0;
 uint8_t auto_advance_level;
 
 //============================= Servo Settings ==============================
@@ -344,30 +309,21 @@ _Static_assert(sizeof(FIRMWARE_NAME) <=13,"Firmware name too long");   // max 12
 
 // move these to targets folder or peripherals for each mcu
 uint16_t ADC_CCR = 30;
-uint16_t current_angle = 90;
-uint16_t desired_angle = 90;
-char return_to_center = 0;
-uint16_t target_e_com_time = 0;
-int16_t Speed_pid_output;
-char use_speed_control_loop = 0;
+uint32_t target_e_com_time = 0;
 int32_t input_override = 0;
 int16_t use_current_limit_adjust = 2000;
 char use_current_limit = 0;
-int32_t stall_protection_adjust = 0;
 
 uint32_t MCU_Id = 0;
 uint32_t REV_Id = 0;
 
 uint16_t armed_timeout_count;
-uint16_t reverse_speed_threshold = 1500;
 uint8_t desync_happened = 0;
 char maximum_throttle_change_ramp = 1;
 
-char crawler_mode = 0; // no longer used //
 uint16_t velocity_count = 0;
 uint16_t velocity_count_threshold = 75;
 
-char low_rpm_throttle_limit = 0;
 
 uint16_t low_voltage_count = 0;
 uint16_t telem_ms_count;
@@ -376,7 +332,6 @@ uint16_t VOLTAGE_DIVIDER = TARGET_VOLTAGE_DIVIDER; // 100k upper and 10k lower r
 uint16_t
     battery_voltage; // scale in volts * 10.  1260 is a battery voltage of 12.60
 char cell_count = 0;
-char brushed_direction_set = 0;
 
 uint16_t tenkhzcounter = 0;
 int32_t consumed_current = 0;
@@ -386,11 +341,9 @@ int16_t actual_current = 0;
 char lowkv = 0;
 
 uint16_t min_startup_duty = 120;
-uint16_t sin_mode_min_s_d = 120;
 char bemf_timeout = 10;
 
 char startup_boost = 50;
-char reversing_dead_band = 1;
 
 uint16_t low_pin_count = 0;
 
@@ -406,16 +359,12 @@ typedef enum { GPIO_PIN_RESET = 0U,
 
 uint16_t startup_max_duty_cycle = 200;
 uint16_t minimum_duty_cycle = DEAD_TIME;
-uint16_t stall_protect_minimum_duty = DEAD_TIME;
 char desync_check = 0;
 char low_kv_filter_level = 20;
 
 uint16_t tim1_arr = TIM1_AUTORELOAD; // current auto reset value
 uint16_t TIMER1_MAX_ARR = TIM1_AUTORELOAD; // maximum auto reset register value
 uint16_t duty_cycle_maximum = 2000; // restricted by temperature or low rpm throttle protect
-uint16_t low_rpm_level = 20; // thousand erpm used to set range for throttle resrictions
-uint16_t high_rpm_level = 70; //
-uint16_t throttle_max_at_low_rpm = 400;
 uint16_t throttle_max_at_high_rpm = 2000;
 
 uint16_t commutation_intervals[6] = { 0 };
@@ -423,7 +372,6 @@ uint32_t average_interval = 0;
 uint32_t last_average_interval;
 int e_com_time;
 
-uint16_t ADC_smoothed_input = 0;
 uint8_t degrees_celsius;
 int16_t converted_degrees;
 uint8_t temperature_offset;
@@ -434,7 +382,6 @@ uint16_t ADC_raw_input;
 uint8_t adc_counter = 0;
 char send_telemetry = 0;
 char telemetry_done = 0;
-char prop_brake_active = 0;
 
 char dshot_telemetry = 0;
 
@@ -452,75 +399,16 @@ uint32_t total = 0;
 uint16_t readings[100];
 
 uint8_t bemf_timeout_happened = 0;
-uint8_t changeover_step = 5;
 uint8_t filter_level = 5;
 uint8_t running = 0;
 uint16_t advance = 0;
 uint8_t advancedivisor = 6;
 char rising = 1;
 
-////Space Vector PWM ////////////////
-// const int pwmSin[] ={128, 132, 136, 140, 143, 147, 151, 155, 159, 162, 166,
-// 170, 174, 178, 181, 185, 189, 192, 196, 200, 203, 207, 211, 214, 218, 221,
-// 225, 228, 232, 235, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248,
-// 248, 249, 250, 250, 251, 252, 252, 253, 253, 253, 254, 254, 254, 255, 255,
-// 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 254, 253,
-// 253, 253, 252, 252, 251, 250, 250, 249, 248, 248, 247, 246, 245, 244, 243,
-// 242, 241, 240, 239, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248,
-// 248, 249, 250, 250, 251, 252, 252, 253, 253, 253, 254, 254, 254, 255, 255,
-// 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 254, 253,
-// 253, 253, 252, 252, 251, 250, 250, 249, 248, 248, 247, 246, 245, 244, 243,
-// 242, 241, 240, 239, 238, 235, 232, 228, 225, 221, 218, 214, 211, 207, 203,
-// 200, 196, 192, 189, 185, 181, 178, 174, 170, 166, 162, 159, 155, 151, 147,
-// 143, 140, 136, 132, 128, 124, 120, 116, 113, 109, 105, 101, 97, 94, 90, 86,
-// 82, 78, 75, 71, 67, 64, 60, 56, 53, 49, 45, 42, 38, 35, 31, 28, 24, 21, 18,
-// 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 8, 7, 6, 6, 5, 4, 4, 3, 3, 3, 2, 2, 2,
-// 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 5, 6, 6, 7, 8,
-// 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9,
-// 8, 8, 7, 6, 6, 5, 4, 4, 3, 3, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-// 1, 2, 2, 2, 3, 3, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-// 17, 18, 21, 24, 28, 31, 35, 38, 42, 45, 49, 53, 56, 60, 64, 67, 71, 75, 78,
-// 82, 86, 90, 94, 97, 101, 105, 109, 113, 116, 120, 124};
-
-////Sine Wave PWM ///////////////////
-int16_t pwmSin[] = {
-    180, 183, 186, 189, 193, 196, 199, 202, 205, 208, 211, 214, 217, 220, 224,
-    227, 230, 233, 236, 239, 242, 245, 247, 250, 253, 256, 259, 262, 265, 267,
-    270, 273, 275, 278, 281, 283, 286, 288, 291, 293, 296, 298, 300, 303, 305,
-    307, 309, 312, 314, 316, 318, 320, 322, 324, 326, 327, 329, 331, 333, 334,
-    336, 337, 339, 340, 342, 343, 344, 346, 347, 348, 349, 350, 351, 352, 353,
-    354, 355, 355, 356, 357, 357, 358, 358, 359, 359, 359, 360, 360, 360, 360,
-    360, 360, 360, 360, 360, 359, 359, 359, 358, 358, 357, 357, 356, 355, 355,
-    354, 353, 352, 351, 350, 349, 348, 347, 346, 344, 343, 342, 340, 339, 337,
-    336, 334, 333, 331, 329, 327, 326, 324, 322, 320, 318, 316, 314, 312, 309,
-    307, 305, 303, 300, 298, 296, 293, 291, 288, 286, 283, 281, 278, 275, 273,
-    270, 267, 265, 262, 259, 256, 253, 250, 247, 245, 242, 239, 236, 233, 230,
-    227, 224, 220, 217, 214, 211, 208, 205, 202, 199, 196, 193, 189, 186, 183,
-    180, 177, 174, 171, 167, 164, 161, 158, 155, 152, 149, 146, 143, 140, 136,
-    133, 130, 127, 124, 121, 118, 115, 113, 110, 107, 104, 101, 98, 95, 93,
-    90, 87, 85, 82, 79, 77, 74, 72, 69, 67, 64, 62, 60, 57, 55,
-    53, 51, 48, 46, 44, 42, 40, 38, 36, 34, 33, 31, 29, 27, 26,
-    24, 23, 21, 20, 18, 17, 16, 14, 13, 12, 11, 10, 9, 8, 7,
-    6, 5, 5, 4, 3, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 5, 5,
-    6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 20, 21, 23,
-    24, 26, 27, 29, 31, 33, 34, 36, 38, 40, 42, 44, 46, 48, 51,
-    53, 55, 57, 60, 62, 64, 67, 69, 72, 74, 77, 79, 82, 85, 87,
-    90, 93, 95, 98, 101, 104, 107, 110, 113, 115, 118, 121, 124, 127, 130,
-    133, 136, 140, 143, 146, 149, 152, 155, 158, 161, 164, 167, 171, 174, 177
-};
-
-// int sin_divider = 2;
-int16_t phase_A_position;
-int16_t phase_B_position;
-int16_t phase_C_position;
-uint16_t step_delay = 100;
-char stepper_sine = 0;
 char forward = 1;
-uint16_t gate_drive_offset = DEAD_TIME;
+
 
 uint8_t stuckcounter = 0;
-uint16_t k_erpm;
 uint16_t e_rpm; // electrical revolution /100 so,  123 is 12300 erpm
 
 uint16_t adjusted_duty_cycle;
@@ -615,11 +503,9 @@ void loadEEpromSettings()
         if(!eepromBuffer.comp_pwm){        // higher startup power for non-complementary pwm
             min_startup_duty = (eepromBuffer.startup_power) *2 ;
             minimum_duty_cycle = (eepromBuffer.startup_power / 2);
-            stall_protect_minimum_duty = minimum_duty_cycle + 10;
 			}else{
             min_startup_duty = (eepromBuffer.startup_power);
             minimum_duty_cycle = (eepromBuffer.startup_power / 3);
-            stall_protect_minimum_duty = minimum_duty_cycle + 10;
 			}
     } else {
         min_startup_duty = 150;
@@ -658,9 +544,6 @@ void loadEEpromSettings()
         eepromBuffer.use_hall_sensors = 0;
 #endif
 
-        if (eepromBuffer.sine_mode_changeover_thottle_level < 5 || eepromBuffer.sine_mode_changeover_thottle_level > 25) { // sine mode changeover 5-25 percent throttle
-            eepromBuffer.sine_mode_changeover_thottle_level = 5;
-        }
         if (eepromBuffer.drag_brake_strength == 0 || eepromBuffer.drag_brake_strength > 10) { // drag brake 1-10
             eepromBuffer.drag_brake_strength = 10;
         }
@@ -676,7 +559,6 @@ void loadEEpromSettings()
             }
         min_startup_duty = min_startup_duty + dead_time_override;
         minimum_duty_cycle = minimum_duty_cycle + dead_time_override;
-        throttle_max_at_low_rpm = throttle_max_at_low_rpm + dead_time_override;
         startup_max_duty_cycle = startup_max_duty_cycle + dead_time_override;
 #ifdef STMICRO
         TIM1->BDTR |= dead_time_override;
@@ -699,56 +581,28 @@ void loadEEpromSettings()
             use_current_limit = 1;
         }
         
-        if (eepromBuffer.sine_mode_power == 0 || eepromBuffer.sine_mode_power > 10) {
-            eepromBuffer.sine_mode_power = 5;
-        }
-
-        // unsinged int cant be less than 0
-        if (eepromBuffer.input_type < 10) {
-            switch (eepromBuffer.input_type) {
-            case AUTO_IN:
-                dshot = 0;
-                servoPwm = 0;
-                EDT_ARMED = 1;
-                break;
-            case DSHOT_IN:
-                dshot = 1;
-                EDT_ARMED = 1;
-                break;
-            case SERVO_IN:
-                servoPwm = 1;
-                break;
-            case SERIAL_IN:
-                break;
-            case EDTARM_IN:
-                EDT_ARM_ENABLE = 1;
-                EDT_ARMED = 0;
-                dshot = 1;
-                break;
-            };
-        } else {
-            dshot = 0;
-            servoPwm = 0;
-            EDT_ARMED = 1;
-        }
-        if (motor_kv < 300) {
-            low_rpm_throttle_limit = 0;
-        }
-        low_rpm_level = motor_kv / 100 / (32 / eepromBuffer.motor_poles);
-
-        high_rpm_level = motor_kv / 12 / (32 / eepromBuffer.motor_poles);				
+        EDT_ARMED = 1;
     }
 
-    if(eepromBuffer.eeprom_version >= 2) {        
+    dshot = 0;
+    servoPwm = 1;
+    ic_timer_prescaler = CPU_FREQUENCY_MHZ - 1;
+    buffersize = 2;
+    inputSet = 1;
+
+    if (eepromBuffer.eeprom_version >= 2) {
         MINIMUM_RPM_SPEED_CONTROL = eepromBuffer.vcc.min_rpm * 100;
         MAXIMUM_RPM_SPEED_CONTROL = eepromBuffer.vcc.max_rpm * 100;
-       
     } else {
         MINIMUM_RPM_SPEED_CONTROL = DEFAULT_MINIMUM_RPM_SPEED_CONTROL;
         MAXIMUM_RPM_SPEED_CONTROL = DEFAULT_MAXIMUM_RPM_SPEED_CONTROL;
-    } 
-
-    reverse_speed_threshold = map(motor_kv, 300, 3000, 1000, 500);
+    }
+    if (MINIMUM_RPM_SPEED_CONTROL < 100) {
+        MINIMUM_RPM_SPEED_CONTROL = 100;
+    }
+    if (MAXIMUM_RPM_SPEED_CONTROL < MINIMUM_RPM_SPEED_CONTROL) {
+        MAXIMUM_RPM_SPEED_CONTROL = MINIMUM_RPM_SPEED_CONTROL;
+    }
 }
 
 void saveEEpromSettings()
@@ -827,9 +681,7 @@ void commutate()
         rising = !(step % 2);
     }
     __disable_irq(); // don't let dshot interrupt
-    if (!prop_brake_active) {
-        comStep(step);
-    }
+    comStep(step);
     __enable_irq();
     changeCompInput();
 #ifndef NO_POLLING_START
@@ -914,321 +766,105 @@ void startMotor()
 
 void setInput()
 {
+    adjusted_input = newinput;
 
-    if (eepromBuffer.bi_direction) {
-        if (dshot == 0) {
-            if (eepromBuffer.rc_car_reverse) {
-                if (newinput > (1000 + (servo_dead_band << 1))) {
-                    if (forward == eepromBuffer.dir_reversed) {
-                        adjusted_input = 0;
-                        //               if (running) {
-                        prop_brake_active = 1;
-                        if (return_to_center) {
-                            forward = 1 - eepromBuffer.dir_reversed;
-                            prop_brake_active = 0;
-                            return_to_center = 0;
-                        }
-                    }
-                    if (prop_brake_active == 0) {
-                        return_to_center = 0;
-                        adjusted_input = map(newinput, 1000 + (servo_dead_band << 1), 2000, 47, 2047);
-                    }
-                }
-                if (newinput < (1000 - (servo_dead_band << 1))) {
-                    if (forward == (1 - eepromBuffer.dir_reversed)) {
-                        adjusted_input = 0;
-                        prop_brake_active = 1;
-                        if (return_to_center) {
-                            forward = eepromBuffer.dir_reversed;
-                            prop_brake_active = 0;
-                            return_to_center = 0;
-                        }
-                    }
-                    if (prop_brake_active == 0) {
-                        return_to_center = 0;
-                        adjusted_input = map(newinput, 0, 1000 - (servo_dead_band << 1), 2047, 47);
-                    }
-                }
-                if (newinput >= (1000 - (servo_dead_band << 1)) && newinput <= (1000 + (servo_dead_band << 1))) {
-                    adjusted_input = 0;
-                    if (prop_brake_active) {
-                        prop_brake_active = 0;
-                        return_to_center = 1;
-                    }
-                }
-            } else {
-                if (newinput > (1000 + (servo_dead_band << 1))) {
-                    if (forward == eepromBuffer.dir_reversed) {
-                        if (((commutation_interval > reverse_speed_threshold) && (duty_cycle < 200)) || stepper_sine) {
-                            forward = 1 - eepromBuffer.dir_reversed;
-                            zero_crosses = 0;
-                            old_routine = 1;
-                            maskPhaseInterrupts();
-                            brushed_direction_set = 0;
-                        } else {
-                            newinput = 1000;
-                        }
-                    }
-                    adjusted_input = map(newinput, 1000 + (servo_dead_band << 1), 2000, 47, 2047);
-                }
-                if (newinput < (1000 - (servo_dead_band << 1))) {
-                    if (forward == (1 - eepromBuffer.dir_reversed)) {
-                        if (((commutation_interval > reverse_speed_threshold) && (duty_cycle < 200)) || stepper_sine) {
-                            zero_crosses = 0;
-                            old_routine = 1;
-                            forward = eepromBuffer.dir_reversed;
-                            maskPhaseInterrupts();
-                            brushed_direction_set = 0;
-                        } else {
-                            newinput = 1000;
-                        }
-                    }
-                    adjusted_input = map(newinput, 0, 1000 - (servo_dead_band << 1), 2047, 47);
-                }
-
-                if (newinput >= (1000 - (servo_dead_band << 1)) && newinput <= (1000 + (servo_dead_band << 1))) {
-                    adjusted_input = 0;
-                    brushed_direction_set = 0;
-                }
-            }
-        }
-
-        if (dshot) {
-            if (newinput > 1047) {
-
-                if (forward == eepromBuffer.dir_reversed) {
-                    if (((commutation_interval > reverse_speed_threshold) && (duty_cycle < 200)) || stepper_sine) {
-                        forward = 1 - eepromBuffer.dir_reversed;
-                        zero_crosses = 0;
-                        old_routine = 1;
-                        maskPhaseInterrupts();
-                        brushed_direction_set = 0;
-                    } else {
-                        newinput = 0;
-                    }
-                }
-                adjusted_input = ((newinput - 1048) * 2 + 47) - reversing_dead_band;
-            }
-            if (newinput <= 1047 && newinput > 47) {
-                if (forward == (1 - eepromBuffer.dir_reversed)) {
-                    if (((commutation_interval > reverse_speed_threshold) && (duty_cycle < 200)) || stepper_sine) {
-                        zero_crosses = 0;
-                        old_routine = 1;
-                        forward = eepromBuffer.dir_reversed;
-                        maskPhaseInterrupts();
-                        brushed_direction_set = 0;
-                    } else {
-                        newinput = 0;
-                    }
-                }
-                adjusted_input = ((newinput - 48) * 2 + 47) - reversing_dead_band;
-            }
-            if (newinput < 48) {
-                adjusted_input = 0;
-                brushed_direction_set = 0;
-            }
-        }
-    } else {
-        adjusted_input = newinput;
-    }
-#ifndef BRUSHED_MODE
     if ((bemf_timeout_happened > bemf_timeout) && eepromBuffer.stuck_rotor_protection) {
         allOff();
         maskPhaseInterrupts();
+        stick_rpm = 0;
+        commanded_rpm = 0;
+        soft_start_active = 1;
         input = 0;
+        speedPid.error = 0;
+        input_override = 0;
         bemf_timeout_happened = 102;
 #ifdef USE_RGB_LED
         GPIOB->BRR = LL_GPIO_PIN_8; // on red
         GPIOB->BSRR = LL_GPIO_PIN_5; //
         GPIOB->BSRR = LL_GPIO_PIN_3;
 #endif
+    } else if (adjusted_input < 47) {
+        stick_rpm = 0;
+        input = 0;
+        speedPid.error = 0;
+        input_override = 0;
+        if (!running) {
+            commanded_rpm = 0;
+            soft_start_active = 1;
+        }
     } else {
-#ifdef FIXED_DUTY_MODE
-        input = FIXED_DUTY_MODE_POWER * 20 + 47;
-#else
-        if (eepromBuffer.use_sine_start) {
-            if (adjusted_input < 30) { // dead band ?
-                input = 0;
-            }
-            if (adjusted_input > 30 && adjusted_input < (eepromBuffer.sine_mode_changeover_thottle_level * 20)) {
-                input = map(adjusted_input, 30,
-                    (eepromBuffer.sine_mode_changeover_thottle_level * 20), 47, 160);
-            }
-            if (adjusted_input >= (eepromBuffer.sine_mode_changeover_thottle_level * 20)) {
-                input = map(adjusted_input, (eepromBuffer.sine_mode_changeover_thottle_level * 20),
-                    2047, 160, 2047);
-            }
-        } else {
-            if (use_speed_control_loop) {
-                if (drive_by_rpm) {
-                    target_e_com_time = 60000000 / map(adjusted_input, 47, 2047, MINIMUM_RPM_SPEED_CONTROL, MAXIMUM_RPM_SPEED_CONTROL) / (eepromBuffer.motor_poles / 2);
-                    if (adjusted_input < 47) { // dead band ?
-                        input = 0;
-                        speedPid.error = 0;
-                        input_override = 0;
-                    } else {
-                        input = (uint16_t)(input_override / 10000); // speed control pid override
-                        if (input > 2047) {
-                            input = 2047;
-                        }
-                        if (input < 48) {
-                            input = 48;
-                        }
-                    }
-                } else {
-
-                    input = (uint16_t)(input_override / 10000); // speed control pid override
-                    if (input > 2047) {
-                        input = 2047;
-                    }
-                    if (input < 48) {
-                        input = 48;
-                    }
-                }
-            } else {
-
-                input = adjusted_input;
-            }
+        stick_rpm = map(adjusted_input, 47, 2047, MINIMUM_RPM_SPEED_CONTROL, MAXIMUM_RPM_SPEED_CONTROL);
+        input = (uint16_t)(input_override / 10000);
+        if (input > 2047) {
+            input = 2047;
         }
-#endif
+        if (input < 48) {
+            input = 48;
+        }
     }
-#endif
-#ifndef BRUSHED_MODE
-if (!stepper_sine && armed) {
-        if (input >= 47 + (80 * eepromBuffer.use_sine_start)) {
-            if (running == 0) {
+
+    if (!armed) {
+        return;
+    }
+
+    if (input >= 47) {
+        if (running == 0) {
+            allOff();
+            if (!old_routine) {
+                startMotor();
+            }
+            running = 1;
+        }
+        duty_cycle_setpoint = map(input, 47, 2047, minimum_duty_cycle, 2000);
+    } else {
+        if (play_tone_flag != 0) {
+            switch (play_tone_flag) {
+            case 1:
+                playDefaultTone();
+                break;
+            case 2:
+                playChangedTone();
+                break;
+            case 3:
+                playBeaconTune3();
+                break;
+            case 4:
+                playInputTune2();
+                break;
+            case 5:
+                playDefaultTone();
+                break;
+            }
+            play_tone_flag = 0;
+        }
+        duty_cycle_setpoint = 0;
+        if (!running) {
+            old_routine = 1;
+            zero_crosses = 0;
+            bad_count = 0;
+            if (eepromBuffer.brake_on_stop) {
+                fullBrake();
+            } else {
                 allOff();
-                if (!old_routine) {
-                    startMotor();
-                }
-                running = 1;
-                last_duty_cycle = min_startup_duty;
-            }
-
-            if (eepromBuffer.use_sine_start) {
-                duty_cycle_setpoint = map(input, 137, 2047, minimum_duty_cycle+40, 2000);
-            } else {
-                duty_cycle_setpoint = map(input, 47, 2047, minimum_duty_cycle, 2000);
-            }
-
-            if (!eepromBuffer.rc_car_reverse) {
-                prop_brake_active = 0;
-            }
-        }
-
-        if (input < 47 + (80 * eepromBuffer.use_sine_start)) {
-            if (play_tone_flag != 0) {
-                switch (play_tone_flag) {
-									
-                case 1:
-                    playDefaultTone();
-                    break;
-                case 2:
-                    playChangedTone();
-                    break;
-                case 3:
-                    playBeaconTune3();
-                    break;
-                case 4:
-                    playInputTune2();
-                    break;
-                case 5:
-                    playDefaultTone();
-                    break;
-                }
-                play_tone_flag = 0;
-            }
-
-            if (!eepromBuffer.comp_pwm) {
-                duty_cycle_setpoint = 0;
-                if (!running) {
-                    old_routine = 1;
-                    zero_crosses = 0;
-                    if (eepromBuffer.brake_on_stop) {
-                        fullBrake();
-                    } else {
-                        if (!prop_brake_active) {
-                            allOff();
-                        }
-                    }
-                }
-                if (eepromBuffer.rc_car_reverse && prop_brake_active) {
-#ifndef PWM_ENABLE_BRIDGE
-                    prop_brake_duty_cycle = (getAbsDif(1000, newinput) + 1000);
-                    if (prop_brake_duty_cycle >= (TIMER1_MAX_ARR - 1)) {
-                        fullBrake();
-                    } else {
-                        proportionalBrake();
-                    }
-#endif
-                }
-            } else {
-                if (!running) {
-
-                    old_routine = 1;
-                    zero_crosses = 0;
-                    bad_count = 0;
-                    if (eepromBuffer.brake_on_stop) {
-                        if (!eepromBuffer.use_sine_start) {
-#ifndef PWM_ENABLE_BRIDGE
-                            prop_brake_duty_cycle = (1980) + eepromBuffer.drag_brake_strength * 2;
-                            proportionalBrake();
-                            prop_brake_active = 1;
-#else
-                            // todo add proportional braking for pwm/enable style bridge.
-#endif
-                        }
-                    } else {
-                        allOff();
-                    }
-                    duty_cycle_setpoint = 0;
-                }
-
-                phase_A_position = ((step - 1) * 60) + enter_sine_angle;
-                if (phase_A_position > 359) {
-                    phase_A_position -= 360;
-                }
-                phase_B_position = phase_A_position + 119;
-                if (phase_B_position > 359) {
-                    phase_B_position -= 360;
-                }
-                phase_C_position = phase_A_position + 239;
-                if (phase_C_position > 359) {
-                    phase_C_position -= 360;
-                }
-
-                if (eepromBuffer.use_sine_start == 1) {
-                    stepper_sine = 1;
-                }
-                duty_cycle_setpoint = 0;
-            }
-        }
-        if (!prop_brake_active) {
-            if (input >= 47 && (zero_crosses < (uint32_t)(30 >> eepromBuffer.stall_protection))) {
-                if (duty_cycle_setpoint < min_startup_duty) {
-                    duty_cycle_setpoint = min_startup_duty;
-                }
-                if (duty_cycle_setpoint > startup_max_duty_cycle) {
-                    duty_cycle_setpoint = startup_max_duty_cycle;
-                }
-            }
-
-            if (duty_cycle_setpoint > duty_cycle_maximum) {
-                duty_cycle_setpoint = duty_cycle_maximum;
-            }
-            if (use_current_limit) {
-                if (duty_cycle_setpoint > use_current_limit_adjust) {
-                    duty_cycle_setpoint = use_current_limit_adjust;
-                }
-            }
-
-            if (stall_protection_adjust > 0 && input > 47) {
-
-                duty_cycle_setpoint = duty_cycle_setpoint + (uint16_t)(stall_protection_adjust/10000);
             }
         }
     }
-#endif
+
+    if (input >= 47 && (zero_crosses < (uint32_t)(30 >> eepromBuffer.stall_protection))) {
+        if (duty_cycle_setpoint < min_startup_duty) {
+            duty_cycle_setpoint = min_startup_duty;
+        }
+        if (duty_cycle_setpoint > startup_max_duty_cycle) {
+            duty_cycle_setpoint = startup_max_duty_cycle;
+        }
+    }
+
+    if (duty_cycle_setpoint > duty_cycle_maximum) {
+        duty_cycle_setpoint = duty_cycle_maximum;
+    }
+    if (use_current_limit && duty_cycle_setpoint > use_current_limit_adjust) {
+        duty_cycle_setpoint = use_current_limit_adjust;
+    }
 }
 
 void tenKhzRoutine()
@@ -1295,9 +931,6 @@ void tenKhzRoutine()
         }
     }
 
-#ifndef BRUSHED_MODE
-
-    if (!stepper_sine) {
 #ifndef CUSTOM_RAMP
         if (old_routine && running) {
 	//				send_LED_RGB(255, 0, 0);
@@ -1331,18 +964,34 @@ void tenKhzRoutine()
                     use_current_limit_adjust = 2000;
                 }
             }
-            if (eepromBuffer.stall_protection && running) { // this boosts throttle as the rpm gets lower, for crawlers
-                                               // and rc cars only, do not use for multirotors.
-                stall_protection_adjust += (doPidCalculations(&stallPid, commutation_interval,
-                                               stall_protect_target_interval));
-                if (stall_protection_adjust > 150 * 10000) {
-                    stall_protection_adjust = 150 * 10000;
-                }
-                if (stall_protection_adjust <= 0) {
-                    stall_protection_adjust = 0;
-                }
+            if (!running) {
+                soft_start_active = 1;
+                commanded_rpm = 0;
             }
-            if (use_speed_control_loop && running) {
+            if (running && stick_rpm > 0) {
+                uint32_t pole_pairs = eepromBuffer.motor_poles / 2;
+                uint32_t rpm;
+                if (soft_start_active) {
+                    uint32_t step = MAXIMUM_RPM_SPEED_CONTROL / SOFT_START_MS;
+                    if (step < 1) {
+                        step = 1;
+                    }
+                    if (commanded_rpm + step < stick_rpm) {
+                        commanded_rpm += step;
+                    } else if (commanded_rpm > stick_rpm + (step * 4)) {
+                        commanded_rpm -= step * 4;
+                    } else {
+                        commanded_rpm = stick_rpm;
+                        soft_start_active = 0;
+                    }
+                } else {
+                    commanded_rpm = stick_rpm;
+                }
+                rpm = commanded_rpm < 100 ? 100 : commanded_rpm;
+                if (pole_pairs == 0) {
+                    pole_pairs = 1;
+                }
+                target_e_com_time = 60000000 / rpm / pole_pairs;
                 input_override += doPidCalculations(&speedPid, e_com_time, target_e_com_time);
                 if (input_override > 2047 * 10000) {
                     input_override = 2047 * 10000;
@@ -1355,51 +1004,35 @@ void tenKhzRoutine()
                 }
             }
         }
-        if (maximum_throttle_change_ramp) {
-            //	max_duty_cycle_change = map(k_erpm, low_rpm_level,
-            // high_rpm_level, 1, 40);
-#ifdef VOLTAGE_BASED_RAMP
-            uint16_t voltage_based_max_change = map(battery_voltage, 800, 2200, 10, 1);
-            if (average_interval > 200) {
-                max_duty_cycle_change = voltage_based_max_change;
-            } else {
-                max_duty_cycle_change = voltage_based_max_change * 3;
+        temp_advance = eepromBuffer.advance_level;
+        if (soft_start_active && maximum_throttle_change_ramp) {
+            static uint16_t duty_ramp_tick;
+            uint32_t ticks_per_step = ((uint32_t)LOOP_FREQUENCY_HZ * SOFT_START_MS) / 2000000UL;
+            uint32_t down_ticks;
+            if (ticks_per_step < 1) {
+                ticks_per_step = 1;
             }
-#else
-            if (zero_crosses < 150 || last_duty_cycle < 150) {   
-                max_duty_cycle_change = RAMP_SPEED_STARTUP;
-            } else {
-                if (average_interval > 500) {
-                    max_duty_cycle_change = RAMP_SPEED_LOW_RPM;
-                } else {
-                    max_duty_cycle_change = RAMP_SPEED_HIGH_RPM;
-                }
+            down_ticks = ticks_per_step / 4;
+            if (down_ticks < 1) {
+                down_ticks = 1;
             }
-#endif
-#ifdef CUSTOM_RAMP
-   //         max_duty_cycle_change = eepromBuffer[30];
-#endif
-            if ((duty_cycle - last_duty_cycle) > max_duty_cycle_change) {
-                duty_cycle = last_duty_cycle + max_duty_cycle_change;
-                if (commutation_interval > 500) {
-                    fast_accel = 1;
-									  temp_advance = eepromBuffer.advance_level;
+            duty_ramp_tick++;
+            if (duty_cycle > last_duty_cycle) {
+                if (duty_ramp_tick >= ticks_per_step) {
+                    duty_cycle = last_duty_cycle + 1;
+                    duty_ramp_tick = 0;
                 } else {
-                    fast_accel = 0;
+                    duty_cycle = last_duty_cycle;
                 }
-
-            } else if ((last_duty_cycle - duty_cycle) > max_duty_cycle_change) {
-                duty_cycle = last_duty_cycle - max_duty_cycle_change;
-                fast_accel = 0;
-							  temp_advance = eepromBuffer.advance_level;
+            } else if (last_duty_cycle > duty_cycle) {
+                if (duty_ramp_tick >= down_ticks) {
+                    duty_cycle = last_duty_cycle - 1;
+                    duty_ramp_tick = 0;
+                } else {
+                    duty_cycle = last_duty_cycle;
+                }
             } else {
-							if(duty_cycle < 300 && commutation_interval < 300){
-								temp_advance = eepromBuffer.advance_level;
-							}else{
-								temp_advance =  eepromBuffer.advance_level;
-							}
-
-                fast_accel = 0;
+                duty_ramp_tick = 0;
             }
         }
         if ((armed && running) && input > 47) {
@@ -1408,31 +1041,12 @@ void tenKhzRoutine()
             adjusted_duty_cycle = ((duty_cycle * tim1_arr) / 2000) + 1;
 
         } else {
-
-            if (prop_brake_active) {
-                adjusted_duty_cycle = TIMER1_MAX_ARR - ((prop_brake_duty_cycle * tim1_arr) / 2000) + 1;
-            } else {
-                adjusted_duty_cycle = ((duty_cycle * tim1_arr) / 2000);
-            }
+            adjusted_duty_cycle = ((duty_cycle * tim1_arr) / 2000);
         }
         last_duty_cycle = duty_cycle;
         SET_AUTO_RELOAD_PWM(tim1_arr);
         SET_DUTY_CYCLE_ALL(adjusted_duty_cycle);
-    }
-#endif // ndef brushed_mode
-#if defined(FIXED_DUTY_MODE) || defined(FIXED_SPEED_MODE)
-    if (getInputPinState()) {
-        signaltimeout++;
-        if (signaltimeout > LOOP_FREQUENCY_HZ) {
-            NVIC_SystemReset();
-        }
-    } else {
-        signaltimeout = 0;
-    }
-#else
     signaltimeout++;
-
-#endif
 }
 
 void processDshot()
@@ -1447,49 +1061,6 @@ void processDshot()
         return;
     }
     setInput();
-}
-
-void advanceincrement()
-{
-    if (!forward) {
-        phase_A_position++;
-        if (phase_A_position > 359) {
-            phase_A_position = 0;
-        }
-        phase_B_position++;
-        if (phase_B_position > 359) {
-            phase_B_position = 0;
-        }
-        phase_C_position++;
-        if (phase_C_position > 359) {
-            phase_C_position = 0;
-        }
-    } else {
-        phase_A_position--;
-        if (phase_A_position < 0) {
-            phase_A_position = 359;
-        }
-        phase_B_position--;
-        if (phase_B_position < 0) {
-            phase_B_position = 359;
-        }
-        phase_C_position--;
-        if (phase_C_position < 0) {
-            phase_C_position = 359;
-        }
-    }
-#ifdef GIMBAL_MODE
-    setPWMCompare1(((2 * pwmSin[phase_A_position]) + gate_drive_offset) * TIMER1_MAX_ARR / 2000);
-    setPWMCompare2(((2 * pwmSin[phase_B_position]) + gate_drive_offset) * TIMER1_MAX_ARR / 2000);
-    setPWMCompare3(((2 * pwmSin[phase_C_position]) + gate_drive_offset) * TIMER1_MAX_ARR / 2000);
-#else
-    setPWMCompare1(
-        (((2 * pwmSin[phase_A_position] / SINE_DIVIDER) + gate_drive_offset) * TIMER1_MAX_ARR / 2000) * eepromBuffer.sine_mode_power / 10);
-    setPWMCompare2(
-        (((2 * pwmSin[phase_B_position] / SINE_DIVIDER) + gate_drive_offset) * TIMER1_MAX_ARR / 2000) * eepromBuffer.sine_mode_power / 10);
-    setPWMCompare3(
-        (((2 * pwmSin[phase_C_position] / SINE_DIVIDER) + gate_drive_offset) * TIMER1_MAX_ARR / 2000) * eepromBuffer.sine_mode_power / 10);
-#endif
 }
 
 void zcfoundroutine()
@@ -1545,65 +1116,6 @@ void zcfoundroutine()
     }
  #endif
 }
-#ifdef BRUSHED_MODE
-void runBrushedLoop()
-{
-
-    uint16_t brushed_duty_cycle = 0;
-
-    if (brushed_direction_set == 0 && adjusted_input > 48) {
-        if (forward) {
-            allOff();
-            delayMicros(10);
-            twoChannelForward();
-        } else {
-            allOff();
-            delayMicros(10);
-            twoChannelReverse();
-        }
-        brushed_direction_set = 1;
-    }
-
-    brushed_duty_cycle = map(adjusted_input, 48, 2047, 0,
-        (TIMER1_MAX_ARR - (TIMER1_MAX_ARR / 20)));
-
-    if (degrees_celsius > eepromBuffer.limits.temperature) {
-        duty_cycle_maximum = map(degrees_celsius, eepromBuffer.limits.temperature,
-            eepromBuffer.limits.temperature + 20, TIMER1_MAX_ARR / 2, 1);
-    } else {
-        duty_cycle_maximum = TIMER1_MAX_ARR - 50;
-    }
-    if (brushed_duty_cycle > duty_cycle_maximum) {
-        brushed_duty_cycle = duty_cycle_maximum;
-    }
-
-    if (use_current_limit) {
-        use_current_limit_adjust -= (int16_t)(doPidCalculations(&currentPid, actual_current,
-                                                  CURRENT_LIMIT * 100)
-            / 10000);
-        if (use_current_limit_adjust < minimum_duty_cycle) {
-            use_current_limit_adjust = minimum_duty_cycle;
-        }
-
-        if (brushed_duty_cycle > use_current_limit_adjust) {
-            brushed_duty_cycle = use_current_limit_adjust;
-        }
-    }
-    if ((brushed_duty_cycle > 0) && armed) {
-        SET_DUTY_CYCLE_ALL(brushed_duty_cycle);
-        //	  	TIM1->CCR1 = brushed_duty_cycle;
-        //		TIM1->CCR2 = brushed_duty_cycle;
-        //		TIM1->CCR3 = brushed_duty_cycle;
-
-    } else {
-        SET_DUTY_CYCLE_ALL(0);
-        //		TIM1->CCR1 = 0;
-        //// 		TIM1->CCR2 = 0; 		TIM1->CCR3 = 0;
-        brushed_direction_set = 0;
-    }
-}
-#endif
-
 
 /*
   check device info from the bootloader, confirming pin code and eeprom location
@@ -1662,36 +1174,12 @@ int main(void)
         saveEEpromSettings();
     }
 
-    // if (eepromBuffer.use_sine_start) {
-        //    min_startup_duty = sin_mode_min_s_d;
-    // }
-    
     if (eepromBuffer.dir_reversed == 1) {
         forward = 0;
     } else {
         forward = 1;
     }
     tim1_arr = TIMER1_MAX_ARR;
- //   startup_max_duty_cycle = startup_max_duty_cycle * TIMER1_MAX_ARR / 2000 + dead_time_override; // adjust for pwm frequency
- //   throttle_max_at_low_rpm = throttle_max_at_low_rpm * TIMER1_MAX_ARR / 2000; // adjust to new pwm frequency
- //   throttle_max_at_high_rpm = TIMER1_MAX_ARR; // adjust to new pwm frequency
-    if (!eepromBuffer.comp_pwm) {
-        eepromBuffer.use_sine_start = 0; // sine start requires complementary pwm.
-    }
-
-    if (eepromBuffer.rc_car_reverse) { // overrides a whole lot of things!
-        throttle_max_at_low_rpm = 1000;
-        eepromBuffer.bi_direction = 1;
-        eepromBuffer.use_sine_start = 0;
-        low_rpm_throttle_limit = 1;
-        eepromBuffer.variable_pwm = 0;
-        // eepromBuffer.stall_protection = 1;
-        eepromBuffer.comp_pwm = 0;
-        eepromBuffer.stuck_rotor_protection = 0;
-        minimum_duty_cycle = minimum_duty_cycle + 50;
-        stall_protect_minimum_duty = stall_protect_minimum_duty + 50;
-        min_startup_duty = min_startup_duty + 50;
-    }
 
 #ifdef MCU_F031
     GPIOF->BSRR = LL_GPIO_PIN_6; // uncomment to take bridge out of standby mode
@@ -1707,64 +1195,16 @@ int main(void)
     send_LED_RGB(125, 0, 0);
 #endif
 
-#ifdef USE_CRSF_INPUT
-    inputSet = 1;
-    playStartupTune();
-    MX_IWDG_Init();
-    LL_IWDG_ReloadCounter(IWDG);
-#else
-#if defined(FIXED_DUTY_MODE) || defined(FIXED_SPEED_MODE)
-    MX_IWDG_Init();
-    RELOAD_WATCHDOG_COUNTER();
-    inputSet = 1;
-    armed = 1;
-    adjusted_input = 48;
-    newinput = 48;
-		comStep(2);
-#ifdef FIXED_SPEED_MODE
-    use_speed_control_loop = 1;
-    eepromBuffer.use_sine_start = 0;
-    target_e_com_time = 60000000 / FIXED_SPEED_MODE_RPM / (eepromBuffer.motor_poles / 2);
-    input = 48;
-#endif
-
-#else
-#ifdef BRUSHED_MODE
-    // bi_direction = 1;
-    commutation_interval = 5000;
-    eepromBuffer.use_sine_start = 0;
-    maskPhaseInterrupts();
-    playBrushedStartupTune();
-#else
- #ifdef MCU_AT415
+#ifdef MCU_AT415
     play_tone_flag = 5;
- #else
+#else
     playStartupTune();
-	#endif
 #endif
     zero_input_count = 0;
     MX_IWDG_Init();
     RELOAD_WATCHDOG_COUNTER();
-#ifdef GIMBAL_MODE
-    eepromBuffer.bi_direction = 1;
-    eepromBuffer.use_sine_start = 1;
-#endif
-
-#ifdef USE_ADC_INPUT
-    armed_count_threshold = 5000;
-    inputSet = 1;
-
-#else
-    // checkForHighSignal();     // will reboot if signal line is high for 10ms
-
     receiveDshotDma();
-    if (drive_by_rpm) {
-        use_speed_control_loop = 1;
-    }
-#endif
 
-#endif // end fixed duty mode ifdef
-#endif // end crsf input
 
 #ifdef MCU_F051
     MCU_Id = DBGMCU->IDCODE &= 0xFFF;
@@ -1792,10 +1232,6 @@ int main(void)
     while (1) {
 
 e_com_time = ((commutation_intervals[0] + commutation_intervals[1] + commutation_intervals[2] + commutation_intervals[3] + commutation_intervals[4] + commutation_intervals[5]) + 4) >> 1; // COMMUTATION INTERVAL IS 0.5US INCREMENTS
-#if defined(FIXED_DUTY_MODE) || defined(FIXED_SPEED_MODE)
-        setInput();
-#endif
-
 #ifdef NEED_INPUT_READY
         if (input_ready) {
             processDshot();
@@ -1893,30 +1329,17 @@ if(zero_crosses < 5){
             tenkhzcounter = 0;
         }
 
-#ifndef BRUSHED_MODE
-
         if ((zero_crosses > 1000) || (adjusted_input == 0)) {
             bemf_timeout_happened = 0;
         }
         if (zero_crosses > 100 && adjusted_input < 200) {
             bemf_timeout_happened = 0;
         }
-        if (eepromBuffer.use_sine_start && adjusted_input < 160) {
-            bemf_timeout_happened = 0;
-        }
-
-        if (crawler_mode) {
-            if (adjusted_input < 400) {
-                bemf_timeout_happened = 0;
-            }
+        if (adjusted_input < 150) {
+            bemf_timeout = 100;
         } else {
-            if (adjusted_input < 150) { // startup duty cycle should be low enough to not burn motor
-                bemf_timeout = 100;
-            } else {
-                bemf_timeout = 10;
-            }
+            bemf_timeout = 10;
         }
-#endif
         average_interval = e_com_time / 3;
         if (desync_check && zero_crosses > 10) {
             if ((getAbsDif(last_average_interval, average_interval) > average_interval >> 1) && (average_interval < 2000)) { // throttle resitricted before zc 20.
@@ -1991,7 +1414,7 @@ if(zero_crosses < 5){
             if (LOW_VOLTAGE_CUTOFF) {
                 if (battery_voltage < (cell_count * low_cell_volt_cutoff)) {
                     low_voltage_count++;
-                    if (low_voltage_count > (20000 - (stepper_sine * 900))) {
+                    if (low_voltage_count > 20000) {
                         input = 0;
                         allOff();
                         maskPhaseInterrupts();
@@ -2004,39 +1427,12 @@ if(zero_crosses < 5){
                 }
             }
             adc_counter = 0;
-#ifdef USE_ADC_INPUT
-            if (ADC_raw_input < 10) {
-                zero_input_count++;
-            } else {
-                zero_input_count = 0;
-            }
-#endif
         }
-#ifdef USE_ADC_INPUT
-        signaltimeout = 0;
-        ADC_smoothed_input = (((10 * ADC_smoothed_input) + ADC_raw_input) / 11);
-        newinput = ADC_smoothed_input / 2;
-        if (newinput > 2000) {
-            newinput = 2000;
-        }
-#endif
         stuckcounter = 0;
-        if (stepper_sine == 0) {
 
             e_rpm = running * (600000 / e_com_time); // in tens of rpm
-            k_erpm = e_rpm / 10; // ecom time is time for one electrical revolution in microseconds
 
-            if (low_rpm_throttle_limit) { // some hardware doesn't need this, its on
-                                          // by default to keep hardware / motors
-                                          // protected but can slow down the response
-                                          // in the very low end a little.
-                duty_cycle_maximum = map(k_erpm, low_rpm_level, high_rpm_level, throttle_max_at_low_rpm,
-                    throttle_max_at_high_rpm); // for more performance lower the
-                                               // high_rpm_level, set to a
-                                               // consvervative number in source.
-            }else{
-							duty_cycle_maximum = 2000;
-						}
+            duty_cycle_maximum = 2000;
 
             if (degrees_celsius > eepromBuffer.limits.temperature) {
               duty_cycle_maximum = map(degrees_celsius, eepromBuffer.limits.temperature - 10, eepromBuffer.limits.temperature + 10,
@@ -2087,102 +1483,7 @@ if(zero_crosses < 5){
                 zero_crosses = 0;
                 zcfoundroutine();
             }
-        } else { // stepper sine
 
-#ifdef GIMBAL_MODE
-            step_delay = 300;
-            maskPhaseInterrupts();
-            allpwm();
-            if (newinput > 1000) {
-                desired_angle = map(newinput, 1000, 2000, 180, 360);
-            } else {
-                desired_angle = map(newinput, 0, 1000, 0, 180);
-            }
-            if (current_angle > desired_angle) {
-                forward = 1;
-                advanceincrement();
-                delayMicros(step_delay);
-                current_angle--;
-            }
-            if (current_angle < desired_angle) {
-                forward = 0;
-                advanceincrement();
-                delayMicros(step_delay);
-                current_angle++;
-            }
-#else
-
-            if (input > 48 && armed) {
-
-                if (input > 48 && input < 137) { // sine wave stepper
-
-                    if (do_once_sinemode) {
-                        // disable commutation interrupt in case set
-                        DISABLE_COM_TIMER_INT();
-                        maskPhaseInterrupts();
-                        SET_DUTY_CYCLE_ALL(0);
-                        allpwm();
-                        do_once_sinemode = 0;
-                    }
-                    advanceincrement();
-                    step_delay = map(input, 48, 120, 7000 / eepromBuffer.motor_poles, 810 / eepromBuffer.motor_poles);
-                    delayMicros(step_delay);
-                    e_rpm = 600 / step_delay; // in hundreds so 33 e_rpm is 3300 actual erpm
-
-                } else {
-                    do_once_sinemode = 1;
-                    advanceincrement();
-                    if (input > 200) {
-                        phase_A_position = 0;
-                        step_delay = 80;
-                    }
-
-                    delayMicros(step_delay);
-                    if (phase_A_position == 0) {
-                        stepper_sine = 0;
-                        running = 1;
-                        old_routine = 1;
-                        commutation_interval = 9000;
-                        average_interval = 9000;
-                        last_average_interval = average_interval;
-                        SET_INTERVAL_TIMER_COUNT(9000);
-                        zero_crosses = 20;
-                        prop_brake_active = 0;
-                        step = changeover_step;
-                        // comStep(step);// rising bemf on a same as position 0.
-                        if (eepromBuffer.stall_protection) {
-                            last_duty_cycle = stall_protect_minimum_duty;
-                        }
-                        commutate();
-                        generatePwmTimerEvent();
-                    }
-                }
-
-            } else {
-                do_once_sinemode = 1;
-                if (eepromBuffer.brake_on_stop) {
-#ifndef PWM_ENABLE_BRIDGE
-                    duty_cycle = (TIMER1_MAX_ARR - 19) + eepromBuffer.drag_brake_strength * 2;
-                    adjusted_duty_cycle = TIMER1_MAX_ARR - ((duty_cycle * tim1_arr) / TIMER1_MAX_ARR) + 1;
-                    proportionalBrake();
-                    SET_DUTY_CYCLE_ALL(adjusted_duty_cycle);
-                    prop_brake_active = 1;
-#else
-                    // todo add braking for PWM /enable style bridges.
-#endif
-                } else {
-                    SET_DUTY_CYCLE_ALL(0);
-                    allOff();
-                }
-                e_rpm = 0;
-            }
-
-#endif // gimbal mode
-        } // stepper/sine mode end
-
-#ifdef BRUSHED_MODE
-        runBrushedLoop();
-#endif
 #if DRONECAN_SUPPORT
 	DroneCAN_update();
 #endif

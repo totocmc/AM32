@@ -8,7 +8,6 @@
 
 #include "targets.h"
 
-extern char prop_brake_active;
 
 #ifndef PWM_ENABLE_BRIDGE
 

@@ -85,20 +85,10 @@ void computeServoInput()
             }
             signaltimeout = 0;
         } else {
-            if (eepromBuffer.bi_direction) {
-                if (dma_buffer[1] - dma_buffer[0] <= servo_neutral) {
-                    servorawinput = map((dma_buffer[1] - dma_buffer[0]),
-                        servo_low_threshold, servo_neutral, 0, 1000);
-                } else {
-                    servorawinput = map((dma_buffer[1] - dma_buffer[0]), servo_neutral + 1,
-                        servo_high_threshold, 1001, 2000);
-                }
-            } else {
-                servorawinput = map((dma_buffer[1] - dma_buffer[0]), servo_low_threshold,
-                    servo_high_threshold, 47, 2047);
-                if (servorawinput <= 48) {
-                    servorawinput = 0;
-                }
+            servorawinput = map((dma_buffer[1] - dma_buffer[0]), servo_low_threshold,
+                servo_high_threshold, 47, 2047);
+            if (servorawinput <= 48) {
+                servorawinput = 0;
             }
             signaltimeout = 0;
         }
@@ -117,111 +107,43 @@ void computeServoInput()
 
 void transfercomplete()
 {
-    if (armed && dshot_telemetry) {
-        if (out_put) {
-            receiveDshotDma();
-            compute_dshot_flag = 2;
-            return;
-        } else {
-            sendDshotDma();
-            compute_dshot_flag = 1;
-            return;
-        }
-    }
     if (inputSet == 0) {
         detectInput();
         receiveDshotDma();
         return;
     }
-    if (inputSet == 1) {
 
-        if (dshot_telemetry) {
-            if (out_put) {
-                make_dshot_package(e_com_time);
-                computeDshotDMA();
-                receiveDshotDma();
-                return;
-            } else {
-                sendDshotDma();
-                return;
-            }
+    if (getInputPinState()) {
+        buffersize = 3;
+    } else {
+        buffersize = 2;
+        computeServoInput();
+    }
+    receiveDshotDma();
+
+    if (!armed) {
+        if (adjusted_input == 0 && calibration_required == 0) {
+            zero_input_count++;
         } else {
-
-            if (dshot == 1) {
-                computeDshotDMA();
-                receiveDshotDma();
-            }
-            if (servoPwm == 1) {
-                if (getInputPinState()) {
-                    buffersize = 3;
+            zero_input_count = 0;
+            if (adjusted_input > 1500) {
+                if (getAbsDif(adjusted_input, last_input) > 50) {
+                    enter_calibration_count = 0;
                 } else {
-                    buffersize = 2;
-                    computeServoInput();
+                    enter_calibration_count++;
                 }
-                receiveDshotDma();
-            }
-        }
-        if (!armed) {
-            if (dshot && (average_count < 8) && (zero_input_count > 5)) {
-                average_count++;
-                average_packet_length = average_packet_length + (dma_buffer[31] - dma_buffer[0]);
-                if (average_count == 8) {
-                    dshot_frametime_high = (average_packet_length >> 3) + (average_packet_length >> 7);
-                    dshot_frametime_low = (average_packet_length >> 3) - (average_packet_length >> 7);
-                }
-            }
-            if (adjusted_input == 0 && calibration_required == 0) { // note this in input..not newinput so it
-                                                                    // will be adjusted be main loop
-                zero_input_count++;
-            } else {
-                zero_input_count = 0;
-                if (adjusted_input > 1500) {
-                    if (getAbsDif(adjusted_input, last_input) > 50) {
-                        enter_calibration_count = 0;
-                    } else {
-                        enter_calibration_count++;
-                    }
 
-                    if (enter_calibration_count > 50 && (!high_calibration_set)) {
-                        playBeaconTune3();
-                        calibration_required = 1;
-                        enter_calibration_count = 0;
-                    }
-                    last_input = adjusted_input;
+                if (enter_calibration_count > 50 && (!high_calibration_set)) {
+                    playBeaconTune3();
+                    calibration_required = 1;
+                    enter_calibration_count = 0;
                 }
+                last_input = adjusted_input;
             }
         }
     }
 }
 
-void checkDshot()
-{
-    if ((smallestnumber >= 1) && (smallestnumber < 4) && (average_signal_pulse < 60)) {
-        ic_timer_prescaler = 0;
-        if (CPU_FREQUENCY_MHZ > 100) {
-            output_timer_prescaler = 1;
-        } else {
-            output_timer_prescaler = 0;
-        }
-        //	dshot_runout_timer = 1000;
-        dshot = 1;
-        buffer_padding = 14;
-        buffersize = 32;
-        inputSet = 1;
-    }
-    if ((smallestnumber >= 4) && (smallestnumber <= 8) && (average_signal_pulse < 100)) {
-        dshot = 1;
-        ic_timer_prescaler = 1;
-        if (CPU_FREQUENCY_MHZ > 100) {
-            output_timer_prescaler = 3;
-        } else {
-            output_timer_prescaler = 1;
-        }
-        buffer_padding = 7;
-        buffersize = 32;
-        inputSet = 1;
-    }
-}
 void checkServo()
 {
     if (smallestnumber > 200 && smallestnumber < 20000) {
@@ -248,15 +170,5 @@ void detectInput()
     }
     average_signal_pulse = average_signal_pulse / 32;
 
-    if (dshot == 1) {
-        checkDshot();
-    }
-    if (servoPwm == 1) {
-        checkServo();
-    }
-
-    if (!dshot && !servoPwm) {
-        checkDshot();
-        checkServo();
-    }
+    checkServo();
 }
